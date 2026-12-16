@@ -3,21 +3,281 @@
 # Add steps that build, run tests, deploy, and more:
 # https://aka.ms/yaml
 
+# trigger:
+# - main
+
+# pool:
+#   name: LZ
+
+# steps:
+# - task: TerraformTask@5
+#   inputs:
+#     provider: 'azurerm'
+#     command: 'init'
+#     workingDirectory: '$(System.DefaultWorkingDirectory)/Environment/Dev'
+#     backendServiceArm: 'LZ'
+#     backendAzureRmOverrideSubscriptionID: '84dd7c9c-ad3c-4682-abd1-5403bd6ffa0d'
+#     backendAzureRmResourceGroupName: 'GauravSrivastava'
+#     backendAzureRmStorageAccountName: 'gauravsrivastava'
+#     backendAzureRmContainerName: 'gauravsrivastava'
+#     backendAzureRmKey: 'backup.tfstate'
+
 trigger:
 - main
 
 pool:
   name: LZ
 
-steps:
-- task: TerraformTask@5
-  inputs:
-    provider: 'azurerm'
-    command: 'init'
-    workingDirectory: '$(System.DefaultWorkingDirectory)/Environment/Dev'
-    backendServiceArm: 'LZ'
-    backendAzureRmOverrideSubscriptionID: '84dd7c9c-ad3c-4682-abd1-5403bd6ffa0d'
-    backendAzureRmResourceGroupName: 'GauravSrivastava'
-    backendAzureRmStorageAccountName: 'gauravsrivastava'
-    backendAzureRmContainerName: 'gauravsrivastava'
-    backendAzureRmKey: 'backup.tfstate'
+# ---------------------------------------------------------------
+# Parameters
+# ---------------------------------------------------------------
+parameters:
+# true = tfsec/checkov findings pe pipeline fail nahi hogi (sirf report)
+- name: scanSoftFail
+  displayName: Security scan soft fail
+  type: boolean
+  default: false
+
+# Approval ke liye notify hone wale users (email, comma separated)
+- name: approvers
+  displayName: Approvers (email)
+  type: string
+  default: 'approver@example.com'
+
+# Har environment ki alag settings. Naya env add karna ho to bas ek item add karo.
+- name: environments
+  type: object
+  default:
+  - name: Dev
+    dependsOn: []
+    serviceConnection: 'LZ'
+    workingDirectory: 'Environment/Dev'
+    backendKey: 'dev.tfstate'
+    tfvars: 'dev.tfvars'
+    adoEnvironment: 'tf-dev'
+  - name: QA
+    dependsOn: [Dev]
+    serviceConnection: 'LZ'
+    workingDirectory: 'Environment/QA'
+    backendKey: 'qa.tfstate'
+    tfvars: 'qa.tfvars'
+    adoEnvironment: 'tf-qa'
+  - name: Prod
+    dependsOn: [QA]
+    serviceConnection: 'LZ'
+    workingDirectory: 'Environment/Prod'
+    backendKey: 'prod.tfstate'
+    tfvars: 'prod.tfvars'
+    adoEnvironment: 'tf-prod'
+
+# ---------------------------------------------------------------
+# Common variables (teeno environments me same)
+# ---------------------------------------------------------------
+variables:
+  terraformVersion: '1.9.8'
+  tflintVersion: '0.53.0'
+  tfsecVersion: '1.28.11'
+
+  backendServiceArm: 'LZ'
+  backendSubscriptionId: '84dd7c9c-ad3c-4682-abd1-5403bd6ffa0d'
+  backendResourceGroup: 'GauravSrivastava'
+  backendStorageAccount: 'gauravsrivastava'
+  backendContainer: 'gauravsrivastava'
+
+  toolsBinDir: '$(Agent.TempDirectory)/bin'
+
+# ---------------------------------------------------------------
+# Stages (loop: Dev -> QA -> Prod)
+# ---------------------------------------------------------------
+stages:
+- ${{ each env in parameters.environments }}:
+  - stage: ${{ env.name }}
+    displayName: '${{ env.name }} - Terraform'
+    dependsOn: ${{ env.dependsOn }}
+    condition: succeeded()
+    jobs:
+
+    # ---------------- 1. Init + Validate + Security scans ----------------
+    - job: Validate_Scan
+      displayName: 'Init, Validate, TFLint, TFSec, Checkov'
+      steps:
+      - checkout: self
+
+      - task: TerraformInstaller@1
+        displayName: 'Install Terraform'
+        inputs:
+          terraformVersion: $(terraformVersion)
+
+      - task: TerraformTask@5
+        displayName: 'Terraform Init'
+        inputs:
+          provider: 'azurerm'
+          command: 'init'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
+          backendServiceArm: $(backendServiceArm)
+          backendAzureRmOverrideSubscriptionID: $(backendSubscriptionId)
+          backendAzureRmResourceGroupName: $(backendResourceGroup)
+          backendAzureRmStorageAccountName: $(backendStorageAccount)
+          backendAzureRmContainerName: $(backendContainer)
+          backendAzureRmKey: ${{ env.backendKey }}
+
+      - task: TerraformTask@5
+        displayName: 'Terraform Validate'
+        inputs:
+          provider: 'azurerm'
+          command: 'validate'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
+
+      - script: |
+          set -e
+          mkdir -p "$(toolsBinDir)"
+          export PATH="$(toolsBinDir):$HOME/.local/bin:$PATH"
+
+          if ! command -v tflint >/dev/null 2>&1; then
+            curl -sSL "https://github.com/terraform-linters/tflint/releases/download/v$(tflintVersion)/tflint_linux_amd64.zip" -o "$(Agent.TempDirectory)/tflint.zip"
+            unzip -o "$(Agent.TempDirectory)/tflint.zip" -d "$(toolsBinDir)"
+          fi
+
+          if ! command -v tfsec >/dev/null 2>&1; then
+            curl -sSL "https://github.com/aquasecurity/tfsec/releases/download/v$(tfsecVersion)/tfsec-linux-amd64" -o "$(toolsBinDir)/tfsec"
+            chmod +x "$(toolsBinDir)/tfsec"
+          fi
+
+          if ! command -v checkov >/dev/null 2>&1; then
+            pip3 install --user --quiet checkov
+          fi
+
+          tflint --version
+          tfsec --version
+          checkov --version
+        displayName: 'Install TFLint, TFSec, Checkov (agar agent pe na ho)'
+
+      - script: |
+          export PATH="$(toolsBinDir):$HOME/.local/bin:$PATH"
+          cd "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}"
+          tflint --init
+          tflint --format=compact
+        displayName: 'TFLint'
+
+      - script: |
+          export PATH="$(toolsBinDir):$HOME/.local/bin:$PATH"
+          FLAG=""
+          if [ "${SOFT_FAIL,,}" = "true" ]; then FLAG="--soft-fail"; fi
+          tfsec "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}" --no-color $FLAG
+        displayName: 'TFSec'
+        env:
+          SOFT_FAIL: ${{ parameters.scanSoftFail }}
+
+      - script: |
+          export PATH="$(toolsBinDir):$HOME/.local/bin:$PATH"
+          FLAG=""
+          if [ "${SOFT_FAIL,,}" = "true" ]; then FLAG="--soft-fail"; fi
+          checkov -d "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}" \
+            --framework terraform --compact --quiet $FLAG
+        displayName: 'Checkov'
+        env:
+          SOFT_FAIL: ${{ parameters.scanSoftFail }}
+
+    # ---------------- 2. Plan ----------------
+    - job: Plan
+      displayName: 'Terraform Plan'
+      dependsOn: Validate_Scan
+      condition: succeeded()
+      steps:
+      - checkout: self
+
+      - task: TerraformInstaller@1
+        displayName: 'Install Terraform'
+        inputs:
+          terraformVersion: $(terraformVersion)
+
+      - task: TerraformTask@5
+        displayName: 'Terraform Init'
+        inputs:
+          provider: 'azurerm'
+          command: 'init'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
+          backendServiceArm: $(backendServiceArm)
+          backendAzureRmOverrideSubscriptionID: $(backendSubscriptionId)
+          backendAzureRmResourceGroupName: $(backendResourceGroup)
+          backendAzureRmStorageAccountName: $(backendStorageAccount)
+          backendAzureRmContainerName: $(backendContainer)
+          backendAzureRmKey: ${{ env.backendKey }}
+
+      - task: TerraformTask@5
+        displayName: 'Terraform Plan'
+        inputs:
+          provider: 'azurerm'
+          command: 'plan'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
+          environmentServiceNameAzureRM: ${{ env.serviceConnection }}
+          # tfvars file nahi hai to -var-file wala part hata do
+          commandOptions: '-input=false -var-file=${{ env.tfvars }} -out=tfplan'
+
+      - task: PublishPipelineArtifact@1
+        displayName: 'Publish tfplan'
+        inputs:
+          targetPath: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}/tfplan'
+          artifact: 'tfplan-${{ env.name }}'
+
+    # ---------------- 3. Manual Approval ----------------
+    - job: Approval
+      displayName: 'Manual Approval'
+      dependsOn: Plan
+      condition: succeeded()
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+      - task: ManualValidation@0
+        timeoutInMinutes: 1440
+        inputs:
+          notifyUsers: ${{ parameters.approvers }}
+          instructions: '${{ env.name }} ka Terraform plan review karo aur Approve/Reject karo.'
+          onTimeout: 'reject'
+
+    # ---------------- 4. Apply ----------------
+    - deployment: Apply
+      displayName: 'Terraform Apply'
+      dependsOn: Approval
+      condition: succeeded()
+      environment: ${{ env.adoEnvironment }}
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+            - checkout: self
+
+            - download: current
+              artifact: 'tfplan-${{ env.name }}'
+
+            - script: |
+                cp "$(Pipeline.Workspace)/tfplan-${{ env.name }}/tfplan" \
+                   "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}/tfplan"
+              displayName: 'Copy tfplan to working directory'
+
+            - task: TerraformInstaller@1
+              displayName: 'Install Terraform'
+              inputs:
+                terraformVersion: $(terraformVersion)
+
+            - task: TerraformTask@5
+              displayName: 'Terraform Init'
+              inputs:
+                provider: 'azurerm'
+                command: 'init'
+                workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
+                backendServiceArm: $(backendServiceArm)
+                backendAzureRmOverrideSubscriptionID: $(backendSubscriptionId)
+                backendAzureRmResourceGroupName: $(backendResourceGroup)
+                backendAzureRmStorageAccountName: $(backendStorageAccount)
+                backendAzureRmContainerName: $(backendContainer)
+                backendAzureRmKey: ${{ env.backendKey }}
+
+            - task: TerraformTask@5
+              displayName: 'Terraform Apply'
+              inputs:
+                provider: 'azurerm'
+                command: 'apply'
+                workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
+                environmentServiceNameAzureRM: ${{ env.serviceConnection }}
+                commandOptions: '-input=false tfplan'
