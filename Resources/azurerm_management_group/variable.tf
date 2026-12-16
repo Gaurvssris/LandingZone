@@ -1,0 +1,1 @@
+variable "management_groups" {}

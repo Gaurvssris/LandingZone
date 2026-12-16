@@ -1,0 +1,1 @@
+variable "entra_groups" {}
