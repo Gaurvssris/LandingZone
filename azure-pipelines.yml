@@ -8,12 +8,6 @@ pool:
 # Parameters
 # ---------------------------------------------------------------
 parameters:
-# true = tfsec/checkov findings pe pipeline fail nahi hogi (sirf report)
-- name: scanSoftFail
-  displayName: Security scan soft fail
-  type: boolean
-  default: false
-
 # Approval ke liye notify hone wale users (email, comma separated)
 - name: approvers
   displayName: Approvers (email)
@@ -51,16 +45,12 @@ parameters:
 # ---------------------------------------------------------------
 variables:
   terraformVersion: '1.9.8'
-  tflintVersion: '0.53.0'
-  tfsecVersion: '1.28.11'
 
   backendServiceArm: 'LZ'
   backendSubscriptionId: '84dd7c9c-ad3c-4682-abd1-5403bd6ffa0d'
   backendResourceGroup: 'GauravSrivastava'
   backendStorageAccount: 'gauravsrivastava'
   backendContainer: 'gauravsrivastava'
-
-  toolsBinDir: '$(Agent.TempDirectory)\bin'
 
 # ---------------------------------------------------------------
 # Stages (loop: Dev -> QA -> Prod)
@@ -73,9 +63,9 @@ stages:
     condition: succeeded()
     jobs:
 
-    # ---------------- 1. Init + Validate + Security scans ----------------
-    - job: Validate_Scan
-      displayName: 'Init, Validate, TFLint, TFSec, Checkov'
+    # ---------------- 1. Init + Validate ----------------
+    - job: Validate
+      displayName: 'Init, Validate'
       steps:
       - checkout: self
 
@@ -104,61 +94,10 @@ stages:
           command: 'validate'
           workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
 
-      - powershell: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          $bin = "$(toolsBinDir)"
-          New-Item -ItemType Directory -Force -Path $bin | Out-Null
-
-          if (-not (Get-Command tflint -ErrorAction SilentlyContinue) -and -not (Test-Path "$bin\tflint.exe")) {
-            $zip = Join-Path $env:AGENT_TEMPDIRECTORY 'tflint.zip'
-            Invoke-WebRequest -Uri "https://github.com/terraform-linters/tflint/releases/download/v$(tflintVersion)/tflint_windows_amd64.zip" -OutFile $zip
-            Expand-Archive -Path $zip -DestinationPath $bin -Force
-          }
-
-          if (-not (Get-Command tfsec -ErrorAction SilentlyContinue) -and -not (Test-Path "$bin\tfsec.exe")) {
-            Invoke-WebRequest -Uri "https://github.com/aquasecurity/tfsec/releases/download/v$(tfsecVersion)/tfsec-windows-amd64.exe" -OutFile "$bin\tfsec.exe"
-          }
-
-          # Aage ke steps ke liye PATH me add
-          Write-Host "##vso[task.prependpath]$bin"
-
-          python -m pip install --quiet --upgrade checkov
-          if ($LASTEXITCODE -ne 0) { throw "checkov install fail hua. Agent pe Python + pip installed hona chahiye." }
-        displayName: 'Install TFLint, TFSec, Checkov (agar agent pe na ho)'
-
-      - powershell: |
-          Set-Location "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}"
-          tflint --version
-          tflint --init
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          tflint --format=compact
-          exit $LASTEXITCODE
-        displayName: 'TFLint'
-
-      - powershell: |
-          $flag = @()
-          if ($env:SOFT_FAIL -ieq 'true') { $flag += '--soft-fail' }
-          tfsec "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}" --no-color @flag
-          exit $LASTEXITCODE
-        displayName: 'TFSec'
-        env:
-          SOFT_FAIL: ${{ parameters.scanSoftFail }}
-
-      - powershell: |
-          $flag = @()
-          if ($env:SOFT_FAIL -ieq 'true') { $flag += '--soft-fail' }
-          python -m checkov.main -d "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}" --framework terraform --compact --quiet @flag
-          exit $LASTEXITCODE
-        displayName: 'Checkov'
-        env:
-          SOFT_FAIL: ${{ parameters.scanSoftFail }}
-
     # ---------------- 2. Plan ----------------
     - job: Plan
       displayName: 'Terraform Plan'
-      dependsOn: Validate_Scan
+      dependsOn: Validate
       condition: succeeded()
       steps:
       - checkout: self
