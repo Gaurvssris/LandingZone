@@ -1,199 +1,102 @@
+
 trigger:
 - main
 
 pool:
   name: LZ
 
-# ---------------------------------------------------------------
-# Parameters
-# ---------------------------------------------------------------
 parameters:
-# Approval ke liye notify hone wale users (email, comma separated)
 - name: approvers
-  displayName: Approvers (email)
   type: string
   default: 'approver@example.com'
 
-# Har environment ki alag settings. Naya env add karna ho to bas ek item add karo.
 - name: environments
   type: object
   default:
   - name: Dev
     dependsOn: []
-    serviceConnection: 'LZ'
-    workingDirectory: 'Environment/Dev'
-    backendKey: 'dev.tfstate'
-    tfvars: 'dev.tfvars'
-    adoEnvironment: 'tf-dev'
+    folder: 'Environment/Dev'
+    stateKey: 'dev.tfstate'
+
   - name: QA
     dependsOn: [Dev]
-    serviceConnection: 'LZ'
-    workingDirectory: 'Environment/QA'
-    backendKey: 'qa.tfstate'
-    tfvars: 'qa.tfvars'
-    adoEnvironment: 'tf-qa'
+    folder: 'Environment/QA'
+    stateKey: 'qa.tfstate'
+
   - name: Prod
     dependsOn: [QA]
-    serviceConnection: 'LZ'
-    workingDirectory: 'Environment/Prod'
-    backendKey: 'prod.tfstate'
-    tfvars: 'prod.tfvars'
-    adoEnvironment: 'tf-prod'
+    folder: 'Environment/Prod'
+    stateKey: 'prod.tfstate'
 
-# ---------------------------------------------------------------
-# Common variables (teeno environments me same)
-# ---------------------------------------------------------------
 variables:
-  terraformVersion: '1.9.8'
-
-  backendServiceArm: 'LZ'
+  tfVersion: '1.9.8'
+  serviceConnection: 'LZ'
   backendSubscriptionId: '84dd7c9c-ad3c-4682-abd1-5403bd6ffa0d'
   backendResourceGroup: 'GauravSrivastava'
   backendStorageAccount: 'gauravsrivastava'
   backendContainer: 'gauravsrivastava'
 
-# ---------------------------------------------------------------
-# Stages (loop: Dev -> QA -> Prod)
-# ---------------------------------------------------------------
 stages:
 - ${{ each env in parameters.environments }}:
   - stage: ${{ env.name }}
-    displayName: '${{ env.name }} - Terraform'
     dependsOn: ${{ env.dependsOn }}
-    condition: succeeded()
+
     jobs:
 
-    # ---------------- 1. Init + Validate ----------------
-    - job: Validate
-      displayName: 'Init, Validate'
+    # ---------- 1. PLAN ----------
+    - job: Plan
+      displayName: '${{ env.name }} Terraform Plan'
+
       steps:
-      - checkout: self
 
       - task: TerraformInstaller@1
         displayName: 'Install Terraform'
         inputs:
-          terraformVersion: $(terraformVersion)
+          terraformVersion: $(tfVersion)
 
       - task: TerraformTask@5
         displayName: 'Terraform Init'
         inputs:
           provider: 'azurerm'
           command: 'init'
-          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
-          backendServiceArm: $(backendServiceArm)
+          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.folder }}'
+          backendServiceArm: $(serviceConnection)
           backendAzureRmOverrideSubscriptionID: $(backendSubscriptionId)
           backendAzureRmResourceGroupName: $(backendResourceGroup)
           backendAzureRmStorageAccountName: $(backendStorageAccount)
           backendAzureRmContainerName: $(backendContainer)
-          backendAzureRmKey: ${{ env.backendKey }}
+          backendAzureRmKey: ${{ env.stateKey }}
 
       - task: TerraformTask@5
         displayName: 'Terraform Validate'
         inputs:
           provider: 'azurerm'
           command: 'validate'
-          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
-
-    # ---------------- 2. Plan ----------------
-    - job: Plan
-      displayName: 'Terraform Plan'
-      dependsOn: Validate
-      condition: succeeded()
-      steps:
-      - checkout: self
-
-      - task: TerraformInstaller@1
-        displayName: 'Install Terraform'
-        inputs:
-          terraformVersion: $(terraformVersion)
-
-      - task: TerraformTask@5
-        displayName: 'Terraform Init'
-        inputs:
-          provider: 'azurerm'
-          command: 'init'
-          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
-          backendServiceArm: $(backendServiceArm)
-          backendAzureRmOverrideSubscriptionID: $(backendSubscriptionId)
-          backendAzureRmResourceGroupName: $(backendResourceGroup)
-          backendAzureRmStorageAccountName: $(backendStorageAccount)
-          backendAzureRmContainerName: $(backendContainer)
-          backendAzureRmKey: ${{ env.backendKey }}
+          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.folder }}'
 
       - task: TerraformTask@5
         displayName: 'Terraform Plan'
         inputs:
           provider: 'azurerm'
           command: 'plan'
-          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
-          environmentServiceNameAzureRM: ${{ env.serviceConnection }}
-          # tfvars file nahi hai to -var-file wala part hata do
-          commandOptions: '-input=false -var-file=${{ env.tfvars }} -out=tfplan'
+          workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.folder }}'
+          environmentServiceNameAzureRM: $(serviceConnection)
+          commandOptions: '-input=false'
 
-      - task: PublishPipelineArtifact@1
-        displayName: 'Publish tfplan'
-        inputs:
-          targetPath: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}/tfplan'
-          artifact: 'tfplan-${{ env.name }}'
 
-    # ---------------- 3. Manual Approval ----------------
+    # ---------- 2. MANUAL APPROVAL ----------
     - job: Approval
-      displayName: 'Manual Approval'
+      displayName: '${{ env.name }} Manual Approval'
       dependsOn: Plan
-      condition: succeeded()
       pool: server
       timeoutInMinutes: 1440
+
       steps:
+
       - task: ManualValidation@0
+        displayName: 'Manual Approval'
         timeoutInMinutes: 1440
         inputs:
           notifyUsers: ${{ parameters.approvers }}
-          instructions: '${{ env.name }} ka Terraform plan review karo aur Approve/Reject karo.'
+          instructions: '${{ env.name }} ka Terraform Plan review karo aur Approve/Reject karo.'
           onTimeout: 'reject'
-
-    # ---------------- 4. Apply ----------------
-    - deployment: Apply
-      displayName: 'Terraform Apply'
-      dependsOn: Approval
-      condition: succeeded()
-      environment: ${{ env.adoEnvironment }}
-      strategy:
-        runOnce:
-          deploy:
-            steps:
-            - checkout: self
-
-            - download: current
-              artifact: 'tfplan-${{ env.name }}'
-
-            - powershell: |
-                Copy-Item -Path "$(Pipeline.Workspace)/tfplan-${{ env.name }}/tfplan" `
-                          -Destination "$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}/tfplan" -Force
-              displayName: 'Copy tfplan to working directory'
-
-            - task: TerraformInstaller@1
-              displayName: 'Install Terraform'
-              inputs:
-                terraformVersion: $(terraformVersion)
-
-            - task: TerraformTask@5
-              displayName: 'Terraform Init'
-              inputs:
-                provider: 'azurerm'
-                command: 'init'
-                workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
-                backendServiceArm: $(backendServiceArm)
-                backendAzureRmOverrideSubscriptionID: $(backendSubscriptionId)
-                backendAzureRmResourceGroupName: $(backendResourceGroup)
-                backendAzureRmStorageAccountName: $(backendStorageAccount)
-                backendAzureRmContainerName: $(backendContainer)
-                backendAzureRmKey: ${{ env.backendKey }}
-
-            - task: TerraformTask@5
-              displayName: 'Terraform Apply'
-              inputs:
-                provider: 'azurerm'
-                command: 'apply'
-                workingDirectory: '$(System.DefaultWorkingDirectory)/${{ env.workingDirectory }}'
-                environmentServiceNameAzureRM: ${{ env.serviceConnection }}
-                commandOptions: '-input=false tfplan'
