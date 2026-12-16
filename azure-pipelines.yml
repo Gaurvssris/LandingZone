@@ -14,7 +14,7 @@ steps:
   inputs:
     provider: 'azurerm'
     command: 'init'
-    workingDirectory: '$(System.DefaultWorkingDirectory)/Dev'
+    workingDirectory: '$(System.DefaultWorkingDirectory)/Environment/Dev'
     backendServiceArm: 'LZ'
     backendAzureRmOverrideSubscriptionID: '84dd7c9c-ad3c-4682-abd1-5403bd6ffa0d'
     backendAzureRmResourceGroupName: 'GauravSrivastava'
